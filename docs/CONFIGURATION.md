@@ -36,7 +36,7 @@ sides, and unsupported equality classes use this normal path in either mode.
 | `bloompg.sample_rate` | `0.01` | Chunk fraction sampled from an already materialized relation; probes use the same vector filter interface as compaction without modifying the stored selection. |
 | `bloompg.sample_cache_dir` | `auto` | Prepared cache directory; `auto` uses `$PGDATA/bloompg_samples`. Superuser-only. |
 | `bloompg.sample_memory_cache` | `on` | Retain prepared samples in backend memory; cached CTIDs and hydrated tuples share a limit of half `materialization_memory`. |
-| `bloompg.excitation_threshold` | `1.0` | Re-excite below this fraction of the preceding cardinality. |
+| `bloompg.excitation_threshold` | `0.9` | Re-excite below this fraction of the preceding cardinality. |
 | `bloompg.local_first_fraction` | `0.001` | Candidate threshold for evaluating a selective local qual first. |
 | `bloompg.bits_per_key` | `24` | Bloom-filter bit budget per estimated key. |
 | `bloompg.max_filter_bytes` | `64MB` | Per-filter memory ceiling. |

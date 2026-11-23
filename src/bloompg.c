@@ -38,7 +38,7 @@ double bloompg_sample_rate = 0.01;
 int bloompg_bits_per_key = 24;
 int bloompg_max_filter_bytes = 64 * 1024 * 1024;
 int bloompg_materialization_memory_kb = 512 * 1024;
-double bloompg_excitation_threshold = 1.0;
+double bloompg_excitation_threshold = 0.9;
 double bloompg_local_first_fraction = 0.001;
 char *bloompg_sample_mode = NULL;
 char *bloompg_sample_cache_dir = NULL;
@@ -355,7 +355,7 @@ _PG_init(void)
 							 "Re-excite a relation below this fraction of its preceding cardinality.",
 							 NULL,
 							 &bloompg_excitation_threshold,
-							 1.0,
+							 0.9,
 							 0.0,
 							 1.0,
 							 PGC_USERSET,

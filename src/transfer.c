@@ -54,7 +54,7 @@ bloompg_is_excited(double rows, double baseline)
 	/* Exact emptiness is always worth propagating, including when the user
 	 * selects a zero threshold. */
 	return rows <= 0.0 ||
-		rows < Max(baseline, 1.0) * bloompg_excitation_threshold;
+		rows < baseline * bloompg_excitation_threshold;
 }
 
 static bool
