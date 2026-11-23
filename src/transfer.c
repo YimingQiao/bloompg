@@ -86,7 +86,7 @@ bloompg_count_direction_keys(const BloomPGJoinGraph *graph,
 }
 
 static void
-bloompg_remember_join_index_direction(BloomPGRelationState **states,
+bloompg_remember_direction(BloomPGRelationState **states,
 	int count, const BloomPGJoinGraph *graph, const BloomPGJoinEdge *edge,
 	Index source_rti, BloomPGColumnRef probe)
 {
@@ -94,8 +94,12 @@ bloompg_remember_join_index_direction(BloomPGRelationState **states,
 
 	if (source_rti > (Index) count || probe.rti > (Index) count ||
 		states[source_rti] == NULL || states[probe.rti] == NULL ||
-		!bloompg_edge_matches_direction(edge, source_rti, probe.rti) ||
-		bloompg_count_direction_keys(graph, source_rti, probe.rti) != 1)
+		source_rti == probe.rti ||
+		!bloompg_edge_matches_direction(edge, source_rti, probe.rti))
+		return;
+	states[source_rti]->destinations = bms_add_member(
+		states[source_rti]->destinations, probe.rti);
+	if (bloompg_count_direction_keys(graph, source_rti, probe.rti) != 1)
 		return;
 	destination = states[probe.rti];
 	if (bloompg_relation_has_transfer_index(destination, probe.attribute,
@@ -104,11 +108,11 @@ bloompg_remember_join_index_direction(BloomPGRelationState **states,
 			destination->join_index_sources, source_rti);
 }
 
-/* Cache static index opportunities once.  A source appears in a
+/* Cache outgoing neighbors and static index opportunities once.  A source appears in a
  * destination's set only when a one-key exact transfer can drive the first
  * column of a usable B-tree index. */
 static void
-bloompg_initialize_join_index_sources(BloomPGRelationState **states,
+bloompg_initialize_directions(BloomPGRelationState **states,
 	int count, const BloomPGJoinGraph *graph)
 {
 	ListCell *cell;
@@ -117,9 +121,9 @@ bloompg_initialize_join_index_sources(BloomPGRelationState **states,
 	{
 		BloomPGJoinEdge *edge = lfirst(cell);
 
-		bloompg_remember_join_index_direction(states, count, graph, edge,
+		bloompg_remember_direction(states, count, graph, edge,
 			edge->left.rti, edge->right);
-		bloompg_remember_join_index_direction(states, count, graph, edge,
+		bloompg_remember_direction(states, count, graph, edge,
 			edge->right.rti, edge->left);
 	}
 }
@@ -154,25 +158,10 @@ bloompg_state_precedes(BloomPGRelationState *left,
  * already been traversed; it cannot open a new transfer frontier.  Preserve
  * the native path and let P1 enforce the installed filter at execution. */
 static bool
-bloompg_terminal_native_index_leaf(BloomPGRelationState *state,
-	BloomPGRelationState **states, int count, const BloomPGJoinGraph *graph)
+bloompg_terminal_native_index_leaf(BloomPGRelationState *state)
 {
-	int destination_rti;
-
-	if (!state->table->plan_derived || !state->native_parameterized_index)
-		return false;
-	for (destination_rti = 1; destination_rti <= count; destination_rti++)
-	{
-		BloomPGRelationState *destination = states[destination_rti];
-
-		if (destination == NULL || destination == state ||
-			bms_is_member(destination->rti, state->lineage))
-			continue;
-		if (bloompg_count_direction_keys(graph, state->rti,
-				destination->rti) > 0)
-			return false;
-	}
-	return true;
+	return state->table->plan_derived && state->native_parameterized_index &&
+		bms_is_subset(state->destinations, state->lineage);
 }
 
 /* Preserve index priority; within each tier use DuckDB Bloom's 2O + lambda T. */
@@ -384,6 +373,10 @@ bloompg_apply_transfers(PlannedStmt *candidate,
 	ListCell *cell;
 	StringInfoData detail;
 	StringInfoData profile_steps;
+	/* Sample possible senders first. A receive-only relation needs an
+	 * initial sample only if a sender can start a transfer. */
+	bool have_sender = false;
+	int pass;
 	bool collect_profile = bloompg_profile_enabled;
 
 	initStringInfo(&detail);
@@ -416,9 +409,6 @@ bloompg_apply_transfers(PlannedStmt *candidate,
 		BloomPGTable *table = lfirst(cell);
 		BloomPGRelationState *state;
 		Plan *scan;
-		bool sampled;
-		bool cache_hit;
-		double sampled_rows;
 
 		if ((table->rte_kind != RTE_RELATION &&
 			 table->rte_kind != RTE_CTE &&
@@ -500,36 +490,58 @@ bloompg_apply_transfers(PlannedStmt *candidate,
 			outcome.analysis_plan_modified = true;
 		state->fallback_plan = copyObject(scan);
 		state->base_rows = bloompg_relation_rows(candidate, table->rti, scan);
-		if (table->rte_kind == RTE_RELATION)
-			sampled_rows = bloompg_sample_relation(candidate, table->rti, scan,
-				state->base_rows, query_string, bound_params,
-				&state->sample_workspace, &state->sampling_profile,
-				&sampled, &cache_hit);
-		else
-		{
-			sampled = false;
-			cache_hit = false;
-			sampled_rows = scan->plan_rows;
-		}
-		state->current_rows = Max(sampled_rows, 0.0);
-		state->local_rows = state->current_rows;
-		state->filter_sample_fraction = 1.0;
-		state->local_sampled = sampled;
-		state->excitation_rows = state->base_rows;
-		state->lineage = bms_make_singleton(table->rti);
-		state->active = bloompg_is_excited(state->current_rows,
-			state->excitation_rows);
 		states[table->rti] = state;
-		appendStringInfo(&detail, " state=%u:%.0f/%.0f%s",
-			state->rti, state->current_rows, state->base_rows,
-			state->active ? "*" : "");
-		if (state->native_parameterized_index)
-			appendStringInfoString(&detail, "(native-param-index)");
-		if (sampled)
-			appendStringInfo(&detail, " sample=%u:%.0f%s", table->rti,
-							 state->current_rows, cache_hit ? "(cached)" : "");
 	}
-	bloompg_initialize_join_index_sources(states, relation_count, graph);
+	bloompg_initialize_directions(states, relation_count, graph);
+	for (pass = 0; pass < 2; pass++)
+	{
+		bool sample_inputs = pass == 0 || have_sender;
+		int i;
+
+		for (i = 1; i <= relation_count; i++)
+		{
+			BloomPGRelationState *state = states[i];
+			BloomPGTable *table;
+			Plan *scan;
+			bool sampled;
+			bool cache_hit;
+			double sampled_rows;
+
+			if (state == NULL || bms_is_empty(state->destinations) != (pass == 1))
+				continue;
+			table = state->table;
+			scan = state->plan;
+			if (sample_inputs && table->rte_kind == RTE_RELATION)
+				sampled_rows = bloompg_sample_relation(candidate, table->rti, scan,
+					state->base_rows, query_string, bound_params,
+					&state->sample_workspace, &state->sampling_profile,
+					&sampled, &cache_hit);
+			else
+			{
+				sampled = false;
+				cache_hit = false;
+				sampled_rows = scan->plan_rows;
+			}
+			state->current_rows = Max(sampled_rows, 0.0);
+			state->local_rows = state->current_rows;
+			state->filter_sample_fraction = 1.0;
+			state->local_sampled = sampled;
+			state->excitation_rows = state->base_rows;
+			state->lineage = bms_make_singleton(table->rti);
+			state->active = bloompg_is_excited(state->current_rows,
+				state->excitation_rows);
+			appendStringInfo(&detail, " state=%u:%.0f/%.0f%s",
+				state->rti, state->current_rows, state->base_rows,
+				state->active ? "*" : "");
+			if (state->native_parameterized_index)
+				appendStringInfoString(&detail, "(native-param-index)");
+			if (sampled)
+				appendStringInfo(&detail, " sample=%u:%.0f%s", table->rti,
+								 state->current_rows, cache_hit ? "(cached)" : "");
+			if (pass == 0 && state->active)
+				have_sender = true;
+		}
+	}
 	equality_domains = bloompg_equality_domains_create(graph, relation_count);
 	{
 		BloomPGRelationState *guard_source =
@@ -578,8 +590,8 @@ bloompg_apply_transfers(PlannedStmt *candidate,
 				source->current_rows, source->selection.filter_ms,
 				source->selection.score);
 		source->active = false;
-		for (destination_rti = 1; destination_rti <= relation_count;
-			 destination_rti++)
+		for (destination_rti = -1;
+			 (destination_rti = bms_next_member(source->destinations, destination_rti)) >= 0;)
 		{
 			BloomPGRelationState *destination = states[destination_rti];
 			Bitmapset **sent = &sent_lineage[source->rti * matrix_width +
@@ -587,8 +599,7 @@ bloompg_apply_transfers(PlannedStmt *candidate,
 			BloomPGPendingTransfer *pending;
 			BloomPGPendingTransfer *shared;
 
-			if (destination == NULL || destination == source ||
-				bms_is_subset(source->lineage, *sent))
+			if (bms_is_subset(source->lineage, *sent))
 				continue;
 
 			pending = palloc0(sizeof(BloomPGPendingTransfer));
@@ -827,23 +838,21 @@ bloompg_apply_transfers(PlannedStmt *candidate,
 			memcpy(sample_filter->materialized_attributes,
 				pending->spec.probe_attributes,
 				sizeof(AttrNumber) * pending->spec.nkeys);
-			sample_filter->lineage = bms_copy(source->lineage);
 			destination->filters = lappend(destination->filters, sample_filter);
 			destination->materialization_filter_sources = bms_add_member(
 				destination->materialization_filter_sources,
 				source->replacement_rti);
-			*pending->sent_lineage = bms_union(*pending->sent_lineage,
+			*pending->sent_lineage = bms_add_members(*pending->sent_lineage,
 														 source->lineage);
 			carries_new_lineage = !bms_is_subset(source->lineage,
 													 destination->lineage);
-			destination->lineage = bms_union(destination->lineage,
-											  source->lineage);
 			bloompg_equality_domain_mark_applied(equality_domains, pending,
 				destination);
 			if (carries_new_lineage)
 			{
 				BloomPGRuntimeMaterializationEntry *destination_entry = NULL;
 
+				destination->lineage = bms_add_members(destination->lineage, source->lineage);
 				prior_rows = destination->current_rows;
 				intermediate_sample = false;
 				if (destination->materialized)
@@ -887,8 +896,7 @@ bloompg_apply_transfers(PlannedStmt *candidate,
 				destination->active = bloompg_is_excited(
 					destination->current_rows, destination->excitation_rows);
 				if (destination->active &&
-					bloompg_terminal_native_index_leaf(destination, states,
-						relation_count, graph))
+					bloompg_terminal_native_index_leaf(destination))
 				{
 					destination->active = false;
 					appendStringInfo(&detail,

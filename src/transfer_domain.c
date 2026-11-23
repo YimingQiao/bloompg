@@ -393,7 +393,7 @@ bloompg_equality_domain_suppresses(BloomPGEqualityDomains *domains,
 			pending->equality_domain_version)
 		return false;
 	domains->suppressed++;
-	*pending->sent_lineage = bms_union(*pending->sent_lineage,
+	*pending->sent_lineage = bms_add_members(*pending->sent_lineage,
 		source->lineage);
 	return true;
 }

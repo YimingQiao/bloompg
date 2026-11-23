@@ -147,6 +147,7 @@ typedef struct BloomPGRelationState
 	int			access_decision_workers;
 	/* Static join-key index opportunities and the last selection decision. */
 	Bitmapset  *join_index_sources;
+	Bitmapset  *destinations;
 	BloomPGSelectionState selection;
 	uint64		column_compactions;
 	uint64		vector_filter_builds;

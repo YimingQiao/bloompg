@@ -14,7 +14,6 @@ typedef struct BloomPGSampleFilter
 	int			nkeys;
 	AttrNumber *attributes;
 	AttrNumber *materialized_attributes;
-	Bitmapset  *lineage;
 } BloomPGSampleFilter;
 
 /* Query-local, predicate-qualified view of a prepared TID sample.  Persistent
