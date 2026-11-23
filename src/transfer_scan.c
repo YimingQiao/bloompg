@@ -512,11 +512,7 @@ bloompg_execute_prefiltered_base_scan(BloomPGRelationState *state,
 	detached->resultRelations = NIL;
 	detached->jitFlags = 0;
 	receiver = bloompg_create_filter_receiver(pending, store, NULL);
-	filter_array = filter_count > 0 ?
-		palloc_array(BloomPGSampleFilter *, filter_count) : NULL;
-	filter_index = 0;
-	foreach_ptr(BloomPGSampleFilter, filter, state->filters)
-		filter_array[filter_index++] = filter;
+	filter_array = bloompg_order_probe_filters(state->filters);
 
 	PG_TRY();
 	{

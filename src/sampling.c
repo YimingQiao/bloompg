@@ -1156,6 +1156,39 @@ bloompg_workspace_reset_filter_state(BloomPGSampleWorkspace *workspace)
 	MemoryContextSwitchTo(old_context);
 }
 
+/* Preserve the logical append order for cached sample prefixes. Physical
+ * probes use a stable order based on the observed conditional pass rate. */
+BloomPGSampleFilter **
+bloompg_order_probe_filters(List *filters)
+{
+	BloomPGSampleFilter **ordered;
+	int count = 0;
+
+	if (filters == NIL)
+		return NULL;
+	ordered = palloc_array(BloomPGSampleFilter *, list_length(filters));
+	foreach_ptr(BloomPGSampleFilter, filter, filters)
+	{
+		int i = count++;
+		double pass = filter->sample_probed ?
+			(double) filter->sample_passed / filter->sample_probed : 1.0;
+
+		while (i > 0)
+		{
+			BloomPGSampleFilter *prior = ordered[i - 1];
+			double prior_pass = prior->sample_probed ?
+				(double) prior->sample_passed / prior->sample_probed : 1.0;
+
+			if (prior_pass <= pass)
+				break;
+			ordered[i] = prior;
+			i--;
+		}
+		ordered[i] = filter;
+	}
+	return ordered;
+}
+
 /*
  * Incoming formal filters are append-only until this relation is materialized.
  * Preserve a survivor mask in the query-local sample and evaluate only the new
@@ -1221,12 +1254,14 @@ bloompg_estimate_from_workspace(BloomPGSampleWorkspace *workspace,
 					BloomPGSampleFilter *sample_filter = lfirst(cell);
 
 					workspace->probe_filter_checks++;
+					sample_filter->sample_probed++;
 					if (!bloompg_filter_contains_slot(sample_filter->filter, slot,
 							sample_filter->attributes))
 					{
 						accepted = false;
 						break;
 					}
+					sample_filter->sample_passed++;
 				}
 				if (!accepted)
 				{
@@ -1497,9 +1532,11 @@ bloompg_sample_materialized_relation(BloomPGColumnStore *store,
 			{
 				BloomPGSampleFilter *sample_filter = lfirst(cell);
 
+				sample_filter->sample_probed += survivor_count;
 				survivor_count = bloompg_filter_select_vector(sample_filter->filter,
 					&view, sample_filter->materialized_attributes, survivors,
 					survivor_count, survivors);
+				sample_filter->sample_passed += survivor_count;
 				if (survivor_count == 0)
 					break;
 			}

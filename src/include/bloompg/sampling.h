@@ -14,6 +14,8 @@ typedef struct BloomPGSampleFilter
 	int			nkeys;
 	AttrNumber *attributes;
 	AttrNumber *materialized_attributes;
+	uint64		sample_probed;
+	uint64		sample_passed;
 } BloomPGSampleFilter;
 
 /* Query-local, predicate-qualified view of a prepared TID sample.  Persistent
@@ -42,6 +44,8 @@ typedef struct BloomPGIntermediateSamplingProfile
 	double		probe_ms;
 	double		last_fraction;
 } BloomPGIntermediateSamplingProfile;
+
+extern BloomPGSampleFilter **bloompg_order_probe_filters(List *filters);
 
 extern double bloompg_sample_relation(PlannedStmt *candidate,
 									  Index rti,

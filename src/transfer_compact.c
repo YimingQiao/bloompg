@@ -90,6 +90,8 @@ bloompg_compact_materialization(BloomPGRelationState *state,
 		uint32 chunk_index;
 		uint32 chunk_count = bloompg_column_store_chunk_count(entry->store);
 		uint16 survivors[BLOOMPG_VECTOR_SIZE];
+		int filter_count = list_length(state->filters);
+		BloomPGSampleFilter **filters = bloompg_order_probe_filters(state->filters);
 
 		for (chunk_index = 0; chunk_index < chunk_count; chunk_index++)
 		{
@@ -103,9 +105,9 @@ bloompg_compact_materialization(BloomPGRelationState *state,
 			if (survivor_count > 0)
 				memcpy(survivors, view.selection,
 					mul_size(survivor_count, sizeof(uint16)));
-			foreach(cell, state->filters)
+			for (int i = 0; i < filter_count; i++)
 			{
-				BloomPGSampleFilter *filter = lfirst(cell);
+				BloomPGSampleFilter *filter = filters[i];
 
 				survivor_count = bloompg_filter_select_vector(filter->filter,
 					&view, filter->materialized_attributes, survivors,
@@ -119,6 +121,8 @@ bloompg_compact_materialization(BloomPGRelationState *state,
 			bloompg_column_store_set_chunk_selection(entry->store, chunk_index,
 				survivors, survivor_count);
 		}
+		if (filters != NULL)
+			pfree(filters);
 		state->column_compactions++;
 	}
 	if (exact_empty)
